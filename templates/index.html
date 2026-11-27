@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pic2Plate · Snap your groceries, get dinner ideas</title>
+  <meta name="description" content="Photograph your groceries, let a fine-tuned ResNet-18 identify them, and get recipes that use what you already have.">
+  <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+  <header class="site-header">
+    <a href="#top" class="brand" aria-label="Pic2Plate home">
+      <img src="{{ url_for('static', filename='img/logo.png') }}" alt="Pic2Plate">
+    </a>
+    <nav>
+      <a href="#scan">Scan</a>
+      <a href="#recipes">Recipes</a>
+      <a href="#how">How it works</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Computer vision for your kitchen</p>
+        <h1>Snap your groceries.<br><em>Get dinner.</em></h1>
+        <p class="lede">
+          Take a photo of what's in your fridge. Pic2Plate recognises the produce and dairy
+          with a fine-tuned ResNet-18 and finds recipes that use as much of it as possible.
+        </p>
+        <ol class="steps-inline">
+          <li><span>1</span>Scan or upload</li>
+          <li><span>2</span>Check ingredients</li>
+          <li><span>3</span>Pick a recipe</li>
+        </ol>
+      </div>
+
+      <div class="card scanner" id="scan">
+        <div class="tabs" role="tablist">
+          <button role="tab" class="tab active" data-tab="upload" aria-selected="true">Upload photos</button>
+          <button role="tab" class="tab" data-tab="camera" aria-selected="false">Use camera</button>
+        </div>
+
+        <div class="tab-panel" data-panel="upload">
+          <label class="dropzone" id="dropzone">
+            <input type="file" id="file-input" accept="image/*" multiple hidden>
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5"/><path d="M12 15V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/></svg>
+            <strong>Drop photos here</strong>
+            <span>or click to browse · one item per photo works best</span>
+          </label>
+          <button class="link-button" id="sample-button" type="button">No groceries nearby? Try sample photos →</button>
+        </div>
+
+        <div class="tab-panel" data-panel="camera" hidden>
+          <div class="camera">
+            <video id="video" playsinline muted></video>
+            <div class="camera-placeholder" id="camera-placeholder">
+              <button class="button secondary" id="camera-start" type="button">Turn on camera</button>
+              <p class="muted small" id="camera-error"></p>
+            </div>
+            <button class="shutter" id="shutter" type="button" aria-label="Take photo" hidden></button>
+          </div>
+        </div>
+
+        <ul class="shots" id="shots" aria-live="polite"></ul>
+      </div>
+    </section>
+
+    <section class="card pantry" aria-labelledby="pantry-title">
+      <div class="pantry-head">
+        <div>
+          <h2 id="pantry-title">Your ingredients</h2>
+          <p class="muted">Detected items show up here. Remove mistakes or add anything the model missed.</p>
+        </div>
+        <button class="link-button" id="clear-all" type="button" hidden>Clear all</button>
+      </div>
+
+      <div class="chips" id="chips">
+        <p class="empty-chips muted" id="empty-chips">Nothing yet. Scan a photo or type an ingredient below.</p>
+      </div>
+
+      <form class="add-form" id="add-form" autocomplete="off">
+        <input type="text" id="add-input" placeholder="Add an ingredient, e.g. eggs" aria-label="Add an ingredient">
+        <button class="button secondary" type="submit">Add</button>
+      </form>
+
+      <div class="filters">
+        <span class="filters-label">Dietary needs</span>
+        {% for key, label in filters.items() %}
+        <button class="filter" type="button" data-filter="{{ key }}" aria-pressed="false">{{ label }}</button>
+        {% endfor %}
+      </div>
+
+      <button class="button primary big" id="find-button" type="button" disabled>
+        Find recipes
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </button>
+    </section>
+
+    <section class="recipes" id="recipes" aria-live="polite">
+      <div class="section-head">
+        <h2>Recipes</h2>
+        <p class="muted" id="recipes-status">Your matches will appear here.</p>
+      </div>
+      <div class="recipe-grid" id="recipe-grid"></div>
+    </section>
+
+    <section class="how" id="how">
+      <h2>How it works</h2>
+      <div class="how-grid">
+        <article>
+          <span class="how-num">01</span>
+          <h3>Recognise</h3>
+          <p>A ResNet-18, pretrained on ImageNet and fine-tuned on about 1,800 photos of 81 grocery items from the GroceryStore dataset, labels each photo.</p>
+        </article>
+        <article>
+          <span class="how-num">02</span>
+          <h3>Normalise</h3>
+          <p>Brand and variety labels such as "Granny-Smith" or "Arla-Standard-Milk" are mapped to plain ingredients like <em>apple</em> and <em>milk</em>.</p>
+        </article>
+        <article>
+          <span class="how-num">03</span>
+          <h3>Match</h3>
+          <p>Recipes are ranked by how many of your ingredients they use, then filtered by your dietary needs. Data comes from {{ 'Spoonacular' if provider == 'spoonacular' else 'TheMealDB' }}.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Built as a Queen's University ELEC 290 project. Images from the
+      <a href="https://github.com/marcusklasson/GroceryStoreDataset" target="_blank" rel="noopener">GroceryStore dataset</a>.</p>
+  </footer>
+
+  <template id="recipe-template">
+    <article class="recipe">
+      <a class="recipe-media" target="_blank" rel="noopener">
+        <img loading="lazy" alt="">
+      </a>
+      <div class="recipe-body">
+        <h3><a target="_blank" rel="noopener"></a></h3>
+        <p class="recipe-meta"></p>
+        <div class="recipe-uses"></div>
+      </div>
+    </article>
+  </template>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</body>
+</html>

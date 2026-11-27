@@ -1,64 +1,95 @@
-# Pic2Plate, the Modern Recipe Recommender
+# Pic2Plate
 
-This project simplifies meal planning by using image recognition to identify grocery items and suggest recipes based on available ingredients. Designed for students or anyone unsure of what to cook, the system uses a Raspberry Pi 5, a camera module, and a web app for seamless interaction.
+**Snap your groceries, get dinner.** Pic2Plate recognises groceries in photos with a fine-tuned
+ResNet-18, turns them into an ingredient list you can edit, and suggests recipes that use as
+much of what you already have as possible.
+
+![Scanning groceries](docs/screenshot-scan.jpg)
+![Recipe suggestions](docs/screenshot-recipes.jpg)
 
 ## Features
 
-- **Ingredient Recognition:** Scan multiple grocery items (e.g., fruits, vegetables, packaged goods) and classify them using a custom-trained machine learning model.
-- **Recipe Suggestions:** Generate recipe ideas based on identified items, with filters like preparation time and dietary preferences.
-- **User Interaction:** Upload images via the web app or scan groceries directly using the camera module.
-- **Custom Dataset:** Trained on a dataset of over 5,000 images with metadata, ensuring accurate and reliable classification.
-- **Transfer Learning:** Implements a fine-tuned model for grocery item recognition with PyTorch.
+- **Image recognition.** Upload photos, drag and drop them, or use your webcam or phone camera. Each photo is classified into one of 81 grocery items (fruit, vegetables, dairy and juices).
+- **Editable ingredient list.** Detected items show their confidence and can be removed. Low-confidence guesses are flagged instead of being added silently, and you can type in anything the model missed.
+- **Recipe matching.** Recipes are ranked by how many of your ingredients they use, with filters for vegetarian, vegan, gluten-free, dairy-free and no pork or alcohol.
+- **Works with no setup.** Recipes come from [TheMealDB](https://www.themealdb.com/) by default, which needs no API key. Add a [Spoonacular](https://spoonacular.com/food-api) key for a larger catalogue and stricter diet filtering.
 
-### Prerequisites
+## Quick start
 
-- **Hardware:** Raspberry Pi 5 with a camera module.
-- **Software:** Python 3.9+, PyTorch, Flask (for the web app), and any necessary libraries.
+Requires Python 3.8+.
 
-## Hardware Requirements
+```bash
+git clone https://github.com/SalehAbdelrahman/pic2plate.git
+cd pic2plate
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python app.py
+```
 
-- Raspberry Pi 5
-- Raspberry Pi Camera Module
-- Power Supply for Raspberry Pi
+Then open <http://localhost:5000> and click **Try sample photos** if you don't have groceries to hand.
 
-## Software Requirements
+To use Spoonacular instead of TheMealDB, copy `.env.example` to `.env` and set `SPOONACULAR_API_KEY`.
 
-- Python 3.9+
-- PyTorch (with torchvision)
-- Flask (for web app development)
-- Jupyter Notebook (for testing and experimentation)
-- Additional libraries: `numpy`, `pandas`, `matplotlib`
+> The camera needs a secure context, so it works on `localhost` or over HTTPS. Uploading photos works anywhere.
 
-This project combines computer vision and machine learning to simplify meal planning and grocery management. Using a Raspberry Pi 5, a camera module, and a web application, users can scan their groceries, identify items, and receive recipe recommendations tailored to their available ingredients.
+## How it works
 
-## Current Limitations
+```
+photo ──► ResNet-18 (81 classes, sigmoid) ──► label → ingredient map ──► recipe API ──► ranked + filtered
+```
 
-- **Model Accuracy:** While the classification model performs well on the training dataset, testing with real-world images may highlight areas for improvement.
-- **Ingredient Overlap:** Items with similar appearances (e.g., lemons and limes) might occasionally be misclassified.
-- **Dataset Size:** Expanding the dataset with more diverse images could improve classification accuracy and support the addition of new items.
+1. **Recognise.** A ResNet-18 pretrained on ImageNet is fine-tuned as a multi-label classifier (`BCEWithLogitsLoss`) on 1,848 training images.
+2. **Normalise.** Dataset labels are brand- or variety-specific ("Granny-Smith", "Arla-Standard-Milk"), so [`pic2plate/labels.py`](pic2plate/labels.py) maps each one to a generic ingredient (`apple`, `milk`).
+3. **Match.** [`pic2plate/recipes.py`](pic2plate/recipes.py) queries Spoonacular's `complexSearch` or TheMealDB. With TheMealDB, it searches each ingredient in parallel, ranks meals by overlap and applies the dietary filters itself.
 
-## Future Directions
+### Model performance
 
-We envision several enhancements for this project:
+| Split | Images | Top-1 accuracy |
+|-------|-------:|---------------:|
+| Validation | 529 | 97.7% |
+| Test | 263 | 94.3% |
 
-- **Expanded Dataset:** Incorporate more grocery categories and fine-grained labels for improved recognition accuracy.
-- **Mobile App Integration:** Develop a mobile app version to allow scanning on the go.
-- **Smart Kitchen Connectivity:** Integrate with IoT devices such as smart refrigerators to automatically update grocery inventory.
-- **Nutritional Analysis:** Provide users with nutritional information for scanned items and suggested recipes.
-- **User Feedback Loop:** Allow users to manually correct misclassified items to continuously refine the model.
+The weakest classes are visually similar varieties, such as floury and solid potatoes or the different apple types. Photos with one item per frame work best, and accuracy drops on cluttered real-world shots that look unlike the dataset.
 
-## Why This Matters
+Reproduce these numbers, or retrain the model:
 
-- **Convenience:** Streamlines meal planning and eliminates the guesswork of deciding what to cook.
-- **Resource Optimization:** Helps users make the most of what they already have, reducing food waste.
-- **Scalable Technology:** This project lays the groundwork for AI-powered solutions in smart kitchens and household management.
+```bash
+python training/evaluate.py --split test
+python training/train.py --epochs 50     # writes models/pic2plate_resnet18.pth
+```
 
+## Project structure
+
+```
+app.py                  Flask server: page, /api/predict, /api/recipes
+pic2plate/
+  model.py              model loading + inference
+  labels.py             class names and label → ingredient mapping
+  recipes.py            Spoonacular and TheMealDB providers
+templates/index.html    single-page UI
+static/                 CSS, JS, logo, sample photos
+models/                 trained weights (ResNet-18, 45 MB)
+training/               training and evaluation scripts
+dataset/                train/valid/test splits (Roboflow multi-label export)
+```
+
+### API
+
+| Endpoint | Body | Returns |
+|----------|------|---------|
+| `POST /api/predict` | `multipart/form-data` with one or more `images` | `{results: [{filename, predictions: [{label, ingredient, confidence, confident}]}]}` |
+| `POST /api/recipes` | `{"ingredients": ["carrot", "onion"], "filters": ["vegan"]}` | `{recipes: [{title, image, url, minutes, used, missed}], provider}` |
+
+## Background
+
+Pic2Plate started as a team project for ELEC 290 at Queen's University. The original version ran on a
+Raspberry Pi 5 with a camera module. This version is a standalone web app with a rebuilt backend and UI.
 
 ## Acknowledgements
 
- - [Marcus Klasson for his GroceryStore Dataset](https://github.com/marcusklasson/vcca_grocerystore/tree/master)
- - YOLOv5 and PyTorch communities for supporting tools and documentation.
+- Marcus Klasson et al. for the [GroceryStore dataset](https://github.com/marcusklasson/GroceryStoreDataset)
+- [TheMealDB](https://www.themealdb.com/) and [Spoonacular](https://spoonacular.com/food-api) for recipe data
 
 ## License
 
-[MIT](https://choosealicense.com/licenses/mit/)
+[MIT](LICENSE)

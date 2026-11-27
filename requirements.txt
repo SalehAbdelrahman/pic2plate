@@ -1,0 +1,7 @@
+flask>=3.0
+python-dotenv>=1.0
+requests>=2.31
+pillow>=10.0
+torch>=2.1
+torchvision>=0.16
+pandas>=2.0  # training/evaluation scripts only
