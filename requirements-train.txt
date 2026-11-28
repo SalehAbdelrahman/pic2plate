@@ -1,0 +1,3 @@
+# Extra dependencies for training/ and the classic-pipeline benchmarks.
+-r requirements.txt
+pandas>=2.0

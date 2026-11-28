@@ -14,8 +14,8 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pic2plate.labels import CLASS_NAMES  # noqa: E402
-from pic2plate.model import GroceryClassifier  # noqa: E402
+from pic2plate.classic.labels import CLASS_NAMES  # noqa: E402
+from pic2plate.classic.model import GroceryClassifier  # noqa: E402
 
 
 def main():
