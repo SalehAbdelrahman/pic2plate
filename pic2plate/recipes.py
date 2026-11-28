@@ -2,6 +2,8 @@
 
 Both providers return recipes in the same shape:
     {id, title, image, url, minutes, used, missed, source}
+
+and find_recipes() adds a "pantry" list of staples the recipe needs that you already have.
 """
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import requests
+
+from .pantry import covers
 
 TIMEOUT = 10
 
@@ -205,7 +209,7 @@ class MealDBProvider:
             id_lists = list(pool.map(_meals_with, lookups))
         hits = Counter(mid for ids in id_lists for mid in ids)
         # Look at more candidates than needed, since diet filters may discard some.
-        candidates = [mid for mid, _ in hits.most_common(number * 4)]
+        candidates = [mid for mid, _ in hits.most_common(number * 2)]
         with ThreadPoolExecutor(max_workers=8) as pool:
             details = list(pool.map(_meal_details, candidates))
 
@@ -234,9 +238,23 @@ class MealDBProvider:
                 "missed": missed,
                 "source": self.name,
             })
-        results.sort(key=lambda r: (-len(r["used"]), len(r["missed"])))
-        return results[:number]
+        return results
 
 
 def make_provider(spoonacular_key: str | None):
     return SpoonacularProvider(spoonacular_key) if spoonacular_key else MealDBProvider()
+
+
+def find_recipes(provider, ingredients: list[str], filters: list[str],
+                 pantry: list[str], number: int = 12) -> list[dict]:
+    """Search, move pantry staples out of each recipe's missing list, and rank.
+
+    Ranking: most of your scanned ingredients used first, then fewest things to buy.
+    """
+    stock = {p.lower() for p in pantry}
+    results = provider.search(ingredients, filters, number=number * 2)
+    for r in results:
+        r["pantry"] = [m for m in r["missed"] if covers(m, stock)]
+        r["missed"] = [m for m in r["missed"] if not covers(m, stock)]
+    results.sort(key=lambda r: (-len(r["used"]), len(r["missed"])))
+    return results[:number]
