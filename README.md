@@ -1,93 +1,119 @@
 # Pic2Plate
 
-**Snap your groceries, get dinner.** Pic2Plate recognises groceries in photos with a fine-tuned
-ResNet-18, turns them into an ingredient list you can edit, and suggests recipes that use as
-much of what you already have as possible.
+**Snap your groceries, get dinner.** Photograph your fridge, a grocery haul or a pile of food on the
+counter. Pic2Plate identifies every item, shows where it found each one, and suggests meals you
+can make with what you have, assuming the basics like salt, oil and spices are already in your
+cupboard.
 
 ![Scanning groceries](docs/screenshot-scan.jpg)
-![Recipe suggestions](docs/screenshot-recipes.jpg)
+
+## How it works
+
+```
+photo ─┬─► Claude (structured output) ─► items + visual queries ─┐
+       └─► OWLv2 image encoder (runs at the same time) ─────────┴─► boxes per item ─► recipes
+```
+
+1. **Identify.** Claude, a vision-language model, reads the whole photo, including package labels,
+   and returns a structured list: a recipe-friendly name, label details, quantity, category and
+   certainty for every food item, plus a short visual description of each.
+2. **Locate.** [OWLv2](https://huggingface.co/google/owlv2-base-patch16-ensemble), an
+   open-vocabulary object detector, uses those descriptions to draw a box around each item. Its
+   image pass runs in parallel with the Claude request.
+3. **Review.** You confirm the list, remove mistakes, add anything missed, and choose which
+   pantry staples you already have.
+4. **Match.** Recipes are ranked by how many of your items they use, then by how few ingredients
+   you'd need to buy. Pantry staples count as already owned.
+
+**Without an API key** the app runs in local mode: OWLv2 alone with a built-in vocabulary of ~60
+common foods. It's free and offline, but less accurate because it can't read labels.
+
+This is the fourth version of the vision pipeline. The first three used a ResNet-18 trained on 81
+grocery classes, first on whole photos and then behind a COCO object detector. They scored 94% on
+their own test set but could identify almost nothing in a real grocery haul.
+**[docs/pipeline-history.md](docs/pipeline-history.md)** covers each version, how it was measured,
+and why it was replaced.
+
+| Classic pipeline (v3) | Local mode (OWLv2 only) |
+|---|---|
+| ![](docs/images/classic-pipeline-grocery-haul.jpg) | ![](docs/images/local-owlv2-grocery-haul.jpg) |
 
 ## Features
 
-- **Image recognition.** Upload photos, drag and drop them, or use your webcam or phone camera. Each photo is classified into one of 81 grocery items (fruit, vegetables, dairy and juices).
-- **Editable ingredient list.** Detected items show their confidence and can be removed. Low-confidence guesses are flagged instead of being added silently, and you can type in anything the model missed.
-- **Recipe matching.** Recipes are ranked by how many of your ingredients they use, with filters for vegetarian, vegan, gluten-free, dairy-free and no pork or alcohol.
-- **Works with no setup.** Recipes come from [TheMealDB](https://www.themealdb.com/) by default, which needs no API key. Add a [Spoonacular](https://spoonacular.com/food-api) key for a larger catalogue and stricter diet filtering.
+- **Multi-item photos.** Fridge shelves, grocery hauls, countertops, or single items.
+- **Reads packaging.** In hybrid mode, packaged goods are identified from their labels.
+- **Detection viewer.** Click a photo to see each item's box, label details and quantity.
+- **Pantry staples.** Salt, oils and common spices are assumed by default. You can edit the list,
+  and it's saved in your browser.
+- **Diet filters.** Vegetarian, vegan, gluten-free, dairy-free, and no pork or alcohol.
+- **Recipe sources.** [TheMealDB](https://www.themealdb.com/) needs no key;
+  [Spoonacular](https://spoonacular.com/food-api) is used if a key is set.
 
 ## Quick start
 
-Requires Python 3.8+.
+Requires Python 3.10+.
 
 ```bash
 git clone https://github.com/SalehAbdelrahman/pic2plate.git
 cd pic2plate
 python -m venv .venv && source .venv/bin/activate
+# CPU-only PyTorch is much smaller; skip this line if you have a CUDA GPU
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
+
+cp .env.example .env      # then add your ANTHROPIC_API_KEY
 python app.py
 ```
 
-Then open <http://localhost:5000> and click **Try sample photos** if you don't have groceries to hand.
+Open <http://localhost:5000>. The first run downloads the OWLv2 weights (~620 MB) to the Hugging
+Face cache.
 
-To use Spoonacular instead of TheMealDB, copy `.env.example` to `.env` and set `SPOONACULAR_API_KEY`.
+| Setting (`.env`) | Purpose |
+|---|---|
+| `ANTHROPIC_API_KEY` | Enables hybrid mode. [Get a key](https://console.anthropic.com/) |
+| `CLAUDE_MODEL`, `CLAUDE_EFFORT` | Model and effort for identification (default `claude-opus-5-5`, `medium`) |
+| `SPOONACULAR_API_KEY` | Optional. Use Spoonacular instead of TheMealDB for recipes |
 
-> The camera needs a secure context, so it works on `localhost` or over HTTPS. Uploading photos works anywhere.
-
-## How it works
-
-```
-photo ──► ResNet-18 (81 classes, sigmoid) ──► label → ingredient map ──► recipe API ──► ranked + filtered
-```
-
-1. **Recognise.** A ResNet-18 pretrained on ImageNet is fine-tuned as a multi-label classifier (`BCEWithLogitsLoss`) on 1,848 training images.
-2. **Normalise.** Dataset labels are brand- or variety-specific ("Granny-Smith", "Arla-Standard-Milk"), so [`pic2plate/labels.py`](pic2plate/labels.py) maps each one to a generic ingredient (`apple`, `milk`).
-3. **Match.** [`pic2plate/recipes.py`](pic2plate/recipes.py) queries Spoonacular's `complexSearch` or TheMealDB. With TheMealDB, it searches each ingredient in parallel, ranks meals by overlap and applies the dietary filters itself.
-
-### Model performance
-
-| Split | Images | Top-1 accuracy |
-|-------|-------:|---------------:|
-| Validation | 529 | 97.7% |
-| Test | 263 | 94.3% |
-
-The weakest classes are visually similar varieties, such as floury and solid potatoes or the different apple types. Photos with one item per frame work best, and accuracy drops on cluttered real-world shots that look unlike the dataset.
-
-Reproduce these numbers, or retrain the model:
-
-```bash
-python training/evaluate.py --split test
-python training/train.py --epochs 50     # writes models/pic2plate_resnet18.pth
-```
+> On a laptop CPU, a photo takes roughly 10–30 s to analyse, mostly OWLv2's image pass. On a
+> GPU it's a few seconds, dominated by the API call. The camera needs `localhost` or HTTPS;
+> uploads work anywhere.
 
 ## Project structure
 
 ```
-app.py                  Flask server: page, /api/predict, /api/recipes
+app.py                     Flask server: page, /api/predict, /api/recipes
 pic2plate/
-  model.py              model loading + inference
-  labels.py             class names and label → ingredient mapping
-  recipes.py            Spoonacular and TheMealDB providers
-templates/index.html    single-page UI
-static/                 CSS, JS, logo, sample photos
-models/                 trained weights (ResNet-18, 45 MB)
-training/               training and evaluation scripts
-dataset/                train/valid/test splits (Roboflow multi-label export)
+  vision.py                hybrid pipeline (and local fallback)
+  vlm.py                   Claude: photo → structured inventory
+  grounding.py             OWLv2: text queries → boxes
+  pantry.py                pantry staples and matching
+  recipes.py               TheMealDB / Spoonacular search and ranking
+  classic/                 v1-v3 pipeline (ResNet-18 + COCO detector), kept for reference
+templates/, static/        single-page UI
+scripts/annotate.py        run a pipeline on a photo and save the annotated result
+training/                  classic model training and benchmarks
+models/                    classic ResNet-18 weights
+dataset/                   GroceryStore train/valid/test splits (classic pipeline)
+docs/                      pipeline history, comparison images, screenshots
 ```
 
 ### API
 
 | Endpoint | Body | Returns |
 |----------|------|---------|
-| `POST /api/predict` | `multipart/form-data` with one or more `images` | `{results: [{filename, predictions: [{label, ingredient, confidence, confident}]}]}` |
-| `POST /api/recipes` | `{"ingredients": ["carrot", "onion"], "filters": ["vegan"]}` | `{recipes: [{title, image, url, minutes, used, missed}], provider}` |
+| `POST /api/predict` | `multipart/form-data` with one or more `images` | `{results: [{mode, size, objects: [{box, ingredient, detail, confidence}], ingredients: [{ingredient, detail, category, quantity, certainty, boxes}]}]}` |
+| `POST /api/recipes` | `{"ingredients": [...], "filters": ["vegan"], "pantry": ["salt", ...]}` | `{recipes: [{title, image, url, minutes, used, missed, pantry}], provider}` |
 
 ## Background
 
-Pic2Plate started as a team project for ELEC 290 at Queen's University. The original version ran on a
-Raspberry Pi 5 with a camera module. This version is a standalone web app with a rebuilt backend and UI.
+Pic2Plate started as a team project for ELEC 290 at Queen's University. The original ran on a
+Raspberry Pi 5 with a camera module and a classifier trained on the GroceryStore dataset. This
+version is a standalone web app with a rebuilt vision pipeline, backend and UI.
 
 ## Acknowledgements
 
 - Marcus Klasson et al. for the [GroceryStore dataset](https://github.com/marcusklasson/GroceryStoreDataset)
+- [OWLv2](https://arxiv.org/abs/2306.09683) (Minderer et al.) via Hugging Face Transformers
 - [TheMealDB](https://www.themealdb.com/) and [Spoonacular](https://spoonacular.com/food-api) for recipe data
 
 ## License
