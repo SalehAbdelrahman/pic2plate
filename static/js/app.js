@@ -4,36 +4,51 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-  const SAMPLES = ["carrots", "yellow-onion", "potato", "red-bell-pepper"];
-  const MAX_SIDE = 640; // photos are downscaled before upload; the model only needs 224px
+  const CONFIG = JSON.parse($("#config").textContent);
+  const SAMPLES = CONFIG.samples;
+  const MAX_SIDE = 1024; // uploads are downscaled; enough detail for the detector, small to send
+  const PANTRY_KEY = "pic2plate.pantry";
 
   const state = {
-    shots: [],               // {id, url, status: 'loading'|'done'|'error', predictions, error}
+    shots: [],               // {id, url, status: 'loading'|'done'|'error', result, error}
     manual: [],              // ingredient names typed by the user
     dismissed: new Set(),    // scanned ingredients the user removed
     filters: new Set(),
+    pantry: new Set(loadPantry()),
   };
   let nextId = 1;
 
   // ------------------------------------------------------------------ helpers
   function toast(message) {
-    const el = $("#toast");
-    el.textContent = message;
-    el.hidden = false;
+    const node = $("#toast");
+    node.textContent = message;
+    node.hidden = false;
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => (el.hidden = true), 3500);
+    toast.timer = setTimeout(() => (node.hidden = true), 3500);
   }
 
   function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
-    Object.assign(node, props);
-    for (const child of children) if (child != null) node.append(child);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "style") {
+        // Object.assign ignores custom properties like --c, so set each one explicitly.
+        for (const [prop, val] of Object.entries(v)) {
+          if (prop.startsWith("--")) node.style.setProperty(prop, val);
+          else node.style[prop] = val;
+        }
+      }
+      else if (k === "dataset") Object.assign(node.dataset, v);
+      else node[k] = v;
+    }
+    for (const child of children) if (child != null && child !== false) node.append(child);
     return node;
   }
 
+  const pct = (x) => `${Math.round(x * 100)}%`;
+
   /** Downscale an image Blob to a JPEG no larger than MAX_SIDE on its longest edge. */
   async function shrink(blob) {
-    const bitmap = await createImageBitmap(blob);
+    const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
     const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
     const canvas = el("canvas", { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
     canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -41,15 +56,60 @@
     return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
   }
 
+  // ------------------------------------------------------------------ pantry
+  function loadPantry() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PANTRY_KEY));
+      if (Array.isArray(saved)) return saved;
+    } catch { /* ignore */ }
+    return CONFIG.defaultPantry;
+  }
+
+  function savePantry() {
+    localStorage.setItem(PANTRY_KEY, JSON.stringify([...state.pantry]));
+    $("#pantry-count").textContent = `${state.pantry.size} assumed`;
+  }
+
+  function renderPantry() {
+    $$(".staple").forEach((b) => b.setAttribute("aria-pressed", state.pantry.has(b.dataset.item)));
+    $("#pantry-count").textContent = `${state.pantry.size} assumed`;
+  }
+
+  $$(".staple").forEach((btn) => btn.addEventListener("click", () => {
+    const item = btn.dataset.item;
+    state.pantry.has(item) ? state.pantry.delete(item) : state.pantry.add(item);
+    btn.setAttribute("aria-pressed", state.pantry.has(item));
+    savePantry();
+  }));
+  $("#pantry-reset").addEventListener("click", () => {
+    state.pantry = new Set(CONFIG.defaultPantry);
+    renderPantry();
+    savePantry();
+  });
+  $("#pantry-none").addEventListener("click", () => {
+    state.pantry.clear();
+    renderPantry();
+    savePantry();
+  });
+
   // ------------------------------------------------------------------ ingredients
+  const CERTAINTY = { high: 3, medium: 2, low: 1 };
+
+  /** A short badge for an item: Claude's certainty in hybrid mode, the detector score in local mode. */
+  function itemBadge(item) {
+    if (item.certainty) return item.certainty;
+    return item.confidence != null ? pct(item.confidence) : null;
+  }
+
   function scannedIngredients() {
+    // name -> the most confident sighting of it across all photos
     const best = new Map();
+    const rank = (i) => (i.certainty ? CERTAINTY[i.certainty] : i.confidence ?? 0);
     for (const shot of state.shots) {
       if (shot.status !== "done") continue;
-      for (const p of shot.predictions) {
-        if (!p.confident) continue; // unsure guesses are shown on the photo, not added
-        const prev = best.get(p.ingredient);
-        if (!prev || p.confidence > prev) best.set(p.ingredient, p.confidence);
+      for (const item of shot.result.ingredients) {
+        const prev = best.get(item.ingredient);
+        if (!prev || rank(item) > rank(prev)) best.set(item.ingredient, item);
       }
     }
     for (const name of state.dismissed) best.delete(name);
@@ -67,17 +127,18 @@
     $$(".chip", box).forEach((c) => c.remove());
     const scanned = scannedIngredients();
 
-    const makeChip = (name, confidence) => {
+    const makeChip = (name, item) => {
       const remove = el("button", { type: "button", textContent: "×", title: `Remove ${name}` });
       remove.setAttribute("aria-label", `Remove ${name}`);
       remove.addEventListener("click", () => removeIngredient(name));
-      return el("span", { className: confidence == null ? "chip manual" : "chip" },
-        name,
-        confidence == null ? null : el("small", { textContent: `${Math.round(confidence * 100)}%` }),
-        remove);
+      const badge = item ? itemBadge(item) : null;
+      const chip = el("span", { className: item ? `chip ${item.certainty === "low" ? "low" : ""}` : "chip manual" },
+        name, badge ? el("small", { textContent: badge }) : null, remove);
+      if (item?.detail) chip.title = item.quantity ? `${item.detail} (${item.quantity})` : item.detail;
+      return chip;
     };
 
-    for (const [name, conf] of scanned) box.append(makeChip(name, conf));
+    for (const [name, item] of scanned) box.append(makeChip(name, item));
     for (const name of state.manual) if (!scanned.has(name)) box.append(makeChip(name, null));
 
     const count = currentIngredients().length;
@@ -100,34 +161,79 @@
     renderChips();
   }
 
-  // ------------------------------------------------------------------ shots
+  // ------------------------------------------------------------------ photos with boxes
+  /** An image with its detection boxes drawn on top, letterboxed to fit its container. */
+  function annotatedImage(shot, { labels }) {
+    const [w, h] = shot.result?.size ?? [1, 1];
+    const frame = el("div", {
+      className: "frame",
+      style: { aspectRatio: `${w} / ${h}`, [w >= h ? "width" : "height"]: "100%" },
+    }, el("img", { src: shot.url, alt: "" }));
+
+    for (const obj of shot.result?.objects ?? []) {
+      const [x1, y1, x2, y2] = obj.box;
+      const box = el("div", {
+        className: "box",
+        style: {
+          left: pct(x1), top: pct(y1), width: pct(x2 - x1), height: pct(y2 - y1),
+          "--c": colorFor(shot, obj.ingredient),
+        },
+      });
+      if (labels) box.append(el("span", { textContent: obj.ingredient }));
+      frame.append(box);
+    }
+    return frame;
+  }
+
+  const BOX_COLORS = ["#7fe0a6", "#ffb36b", "#8ab4ff", "#f7a1c4", "#c9a3ff", "#6fe3d6", "#ffe066",
+                      "#ff8f80", "#b5e86b", "#ffc6a8"];
+
+  /** A stable colour per ingredient within one photo, matching its swatch in the viewer list. */
+  function colorFor(shot, name) {
+    const names = shot.result.ingredients.map((i) => i.ingredient);
+    const i = names.indexOf(name);
+    return BOX_COLORS[(i < 0 ? names.length : i) % BOX_COLORS.length];
+  }
+
+  function shotSummary(shot) {
+    const items = shot.result.ingredients;
+    if (!items.length) return ["No food found", "tap to see details"];
+    const names = items.map((i) => i.ingredient);
+    return [
+      names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", "),
+      `${items.length} item${items.length === 1 ? "" : "s"} · ${shot.result.objects.length} boxes`,
+    ];
+  }
+
   function renderShot(shot) {
     let li = $(`.shot[data-id="${shot.id}"]`);
     if (!li) {
-      li = el("li", { className: "shot" });
-      li.dataset.id = shot.id;
-      const remove = el("button", { type: "button", className: "shot-remove", textContent: "×" });
-      remove.setAttribute("aria-label", "Remove photo");
-      remove.addEventListener("click", () => removeShot(shot.id));
-      li.append(el("img", { src: shot.url, alt: "" }), el("div", { className: "shot-label" }), remove);
+      li = el("li", { className: "shot", dataset: { id: shot.id } });
       $("#shots").append(li);
     }
     li.className = `shot ${shot.status}`;
-    const label = $(".shot-label", li);
-    label.replaceChildren();
-    if (shot.status === "loading") label.textContent = "Analyzing…";
+    li.replaceChildren();
+
+    const open = el("button", { type: "button", className: "shot-open" });
+    open.setAttribute("aria-label", "View detections");
+    open.append(shot.status === "done" ? annotatedImage(shot, { labels: false }) : el("img", { src: shot.url, alt: "" }));
+    open.disabled = shot.status !== "done";
+    open.addEventListener("click", () => openViewer(shot));
+
+    const label = el("div", { className: "shot-label" });
+    if (shot.status === "loading") label.textContent = CONFIG.visionMode === "hybrid" ? "Identifying…" : "Detecting…";
     else if (shot.status === "error") label.textContent = shot.error;
     else {
-      const top = shot.predictions[0];
-      const pct = `${Math.round(top.confidence * 100)}%`;
-      if (top.confident) {
-        label.append(top.ingredient, el("small", { textContent: `${top.label.replace(/-/g, " ")} · ${pct}` }));
-      } else {
-        li.classList.add("unsure");
-        label.append("Not sure", el("small", { textContent: `best guess: ${top.ingredient} · ${pct}` }));
-      }
-      $("img", li).alt = top.ingredient;
+      const [main, sub] = shotSummary(shot);
+      if (!shot.result.ingredients.length) li.classList.add("unsure");
+      label.append(main, el("small", { textContent: sub }));
     }
+
+    const remove = el("button", { type: "button", className: "shot-remove", textContent: "×" });
+    remove.setAttribute("aria-label", "Remove photo");
+    remove.addEventListener("click", () => removeShot(shot.id));
+
+    li.append(open, label, remove);
   }
 
   function removeShot(id) {
@@ -139,6 +245,39 @@
     renderChips();
   }
 
+  // ------------------------------------------------------------------ viewer
+  const viewer = $("#viewer");
+
+  function openViewer(shot) {
+    const { ingredients, mode, model } = shot.result;
+    $("#viewer-image").replaceChildren(annotatedImage(shot, { labels: true }));
+
+    const list = $("#viewer-list");
+    list.replaceChildren();
+    for (const item of ingredients) {
+      const facts = [item.quantity, item.category].filter(Boolean).join(" · ");
+      const located = item.boxes ? `${item.boxes} box${item.boxes === 1 ? "" : "es"}` : "not located in the photo";
+      const badge = itemBadge(item);
+      list.append(el("li", { className: item.boxes ? "" : "dim" },
+        el("span", { className: "swatch", style: { "--c": colorFor(shot, item.ingredient) } }),
+        el("div", {},
+          el("strong", { textContent: badge ? `${item.ingredient} · ${badge}` : item.ingredient }),
+          item.detail ? el("small", { className: "detail", textContent: item.detail }) : null,
+          el("small", { textContent: [facts, located].filter(Boolean).join(" · ") }))));
+    }
+
+    $("#viewer-summary").textContent = ingredients.length
+      ? `${ingredients.length} item${ingredients.length === 1 ? "" : "s"} found`
+      : "No food found. Add items by name below the photos.";
+    $("#viewer-mode").textContent = mode === "hybrid"
+      ? `Identified by ${model}, boxes by OWLv2`
+      : "Local mode: OWLv2 with a built-in food vocabulary (no label reading)";
+    viewer.showModal();
+  }
+  $("#viewer-close").addEventListener("click", () => viewer.close());
+  viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
+
+  // ------------------------------------------------------------------ analyze
   async function analyze(blob, name = "photo.jpg") {
     let small;
     try {
@@ -147,7 +286,7 @@
       toast(`${name} isn't an image we can read.`);
       return;
     }
-    const shot = { id: nextId++, url: URL.createObjectURL(small), status: "loading", predictions: [] };
+    const shot = { id: nextId++, url: URL.createObjectURL(small), status: "loading" };
     state.shots.push(shot);
     renderShot(shot);
 
@@ -160,11 +299,9 @@
       const result = data.results[0];
       if (result.error) throw new Error(result.error);
       shot.status = "done";
-      shot.predictions = result.predictions;
-      for (const p of result.predictions) state.dismissed.delete(p.ingredient);
-      if (!result.predictions.some((p) => p.confident)) {
-        toast(`Not sure what's in ${name}. Add it by name below if you know.`);
-      }
+      shot.result = result;
+      for (const i of result.ingredients) state.dismissed.delete(i.ingredient);
+      if (!result.ingredients.length) toast(`No food found in ${name}. You can add items by name.`);
     } catch (err) {
       shot.status = "error";
       shot.error = "Couldn't analyze";
@@ -199,9 +336,9 @@
   dropzone.addEventListener("drop", (e) => analyzeFiles(e.dataTransfer.files));
 
   $("#sample-button").addEventListener("click", async () => {
-    for (const name of SAMPLES) {
-      const res = await fetch(`/static/img/samples/${name}.jpg`);
-      analyze(await res.blob(), `${name}.jpg`);
+    for (const file of SAMPLES) {
+      const res = await fetch(`/static/img/samples/${file}`);
+      analyze(await res.blob(), file);
     }
   });
 
@@ -261,7 +398,7 @@
     else stopCamera();
   }));
 
-  // ------------------------------------------------------------------ pantry controls
+  // ------------------------------------------------------------------ ingredient controls
   $("#add-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const input = $("#add-input");
@@ -305,26 +442,30 @@
     recipes.forEach((r, i) => {
       const card = tpl.content.firstElementChild.cloneNode(true);
       card.style.animationDelay = `${i * 50}ms`;
-      const media = $(".recipe-media", card);
-      media.href = r.url;
+      $(".recipe-media", card).href = r.url;
       const img = $("img", card);
       if (r.image) {
         img.src = r.image;
         img.alt = r.title;
       } else img.remove();
+      if (!r.missed.length) $(".recipe-media", card).append(el("span", { className: "ready", textContent: "Ready to cook" }));
       const link = $("h3 a", card);
       link.href = r.url;
       link.textContent = r.title;
 
-      const meta = [];
-      meta.push(`Uses ${r.used.length} of your ingredients`);
-      if (r.missed.length) meta.push(`${r.missed.length} more needed`);
+      const meta = [`Uses ${r.used.length} of your items`];
+      if (r.pantry.length) meta.push(`${r.pantry.length} from pantry`);
       if (r.minutes) meta.push(`${r.minutes} min`);
       $(".recipe-meta", card).textContent = meta.join(" · ");
 
       const uses = $(".recipe-uses", card);
-      r.used.slice(0, 4).forEach((u) => uses.append(el("span", { className: "tag", textContent: u.toLowerCase() })));
-      if (r.used.length > 4) uses.append(el("span", { className: "tag more", textContent: `+${r.used.length - 4}` }));
+      r.used.forEach((u) => uses.append(el("span", { className: "tag", textContent: u.toLowerCase() })));
+
+      const need = $(".recipe-need", card);
+      if (r.missed.length) {
+        const shown = r.missed.slice(0, 4).map((m) => m.toLowerCase()).join(", ");
+        need.textContent = `Still need: ${shown}${r.missed.length > 4 ? ` +${r.missed.length - 4} more` : ""}`;
+      } else need.textContent = "You have everything for this one.";
       grid.append(card);
     });
   }
@@ -344,13 +485,13 @@
       const res = await fetch("/api/recipes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ingredients, filters: [...state.filters] }),
+        body: JSON.stringify({ ingredients, filters: [...state.filters], pantry: [...state.pantry] }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       renderRecipes(data.recipes);
       status.textContent = data.recipes.length
-        ? `${data.recipes.length} recipes, best matches first.`
+        ? `${data.recipes.length} recipes: most of your items first, then fewest to buy.`
         : "Nothing matched.";
     } catch (err) {
       $("#recipe-grid").replaceChildren();
@@ -366,5 +507,6 @@
   const header = $(".site-header");
   addEventListener("scroll", () => header.classList.toggle("scrolled", scrollY > 8), { passive: true });
 
+  renderPantry();
   renderChips();
 })();

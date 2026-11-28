@@ -29,13 +29,14 @@
         <p class="eyebrow">Computer vision for your kitchen</p>
         <h1>Snap your groceries.<br><em>Get dinner.</em></h1>
         <p class="lede">
-          Take a photo of what's in your fridge. Pic2Plate recognises the produce and dairy
-          with a fine-tuned ResNet-18 and finds recipes that use as much of it as possible.
+          Photograph your fridge, a grocery haul, or a pile of food on the counter. Pic2Plate
+          finds each item, identifies it, and suggests meals you can make with what you
+          have, assuming the basics like salt, oil and spices are already in your cupboard.
         </p>
         <ol class="steps-inline">
-          <li><span>1</span>Scan or upload</li>
-          <li><span>2</span>Check ingredients</li>
-          <li><span>3</span>Pick a recipe</li>
+          <li><span>1</span>Snap your food</li>
+          <li><span>2</span>Check what we found</li>
+          <li><span>3</span>Pick a meal</li>
         </ol>
       </div>
 
@@ -50,7 +51,7 @@
             <input type="file" id="file-input" accept="image/*" multiple hidden>
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5"/><path d="M12 15V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/></svg>
             <strong>Drop photos here</strong>
-            <span>or click to browse · one item per photo works best</span>
+            <span>or click to browse · fridge shelves, grocery hauls, single items</span>
           </label>
           <button class="link-button" id="sample-button" type="button">No groceries nearby? Try sample photos →</button>
         </div>
@@ -66,6 +67,11 @@
           </div>
         </div>
 
+        <p class="mode-badge mode-{{ vision_mode }}">
+          <span class="dot"></span>
+          {% if vision_mode == 'hybrid' %}<span>Claude identifies items · OWLv2 draws the boxes</span>
+          {% else %}<span>Local mode: OWLv2 only, no label reading. Add an <code>ANTHROPIC_API_KEY</code> for full accuracy.</span>{% endif %}
+        </p>
         <ul class="shots" id="shots" aria-live="polite"></ul>
       </div>
     </section>
@@ -87,6 +93,26 @@
         <input type="text" id="add-input" placeholder="Add an ingredient, e.g. eggs" aria-label="Add an ingredient">
         <button class="button secondary" type="submit">Add</button>
       </form>
+
+      <details class="pantry-staples">
+        <summary>
+          <span class="filters-label">Pantry staples</span>
+          <span class="muted small">Things we assume you already have · <span id="pantry-count"></span></span>
+          <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        {% for group, items, _ in staples %}
+        <div class="staple-group">
+          <span class="staple-group-name">{{ group }}</span>
+          <div class="staple-items">
+            {% for item in items %}<button class="staple" type="button" data-item="{{ item }}" aria-pressed="false">{{ item }}</button>{% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+        <div class="staple-actions">
+          <button class="link-button" id="pantry-reset" type="button">Reset to defaults</button>
+          <button class="link-button" id="pantry-none" type="button">Assume nothing</button>
+        </div>
+      </details>
 
       <div class="filters">
         <span class="filters-label">Dietary needs</span>
@@ -114,18 +140,23 @@
       <div class="how-grid">
         <article>
           <span class="how-num">01</span>
-          <h3>Recognise</h3>
-          <p>A ResNet-18, pretrained on ImageNet and fine-tuned on about 1,800 photos of 81 grocery items from the GroceryStore dataset, labels each photo.</p>
+          <h3>Identify</h3>
+          <p>Claude, a vision-language model, looks at the whole photo, reads package labels, and returns a structured list of every food item with its quantity and category.</p>
         </article>
         <article>
           <span class="how-num">02</span>
-          <h3>Normalise</h3>
-          <p>Brand and variety labels such as "Granny-Smith" or "Arla-Standard-Milk" are mapped to plain ingredients like <em>apple</em> and <em>milk</em>.</p>
+          <h3>Locate</h3>
+          <p>OWLv2, an open-vocabulary detector, draws a box around each item using a short visual description Claude wrote for it. It encodes the photo while Claude is still thinking.</p>
         </article>
         <article>
           <span class="how-num">03</span>
+          <h3>Review</h3>
+          <p>You confirm the list: remove anything wrong, add what's missing, and choose which pantry staples (salt, oil, spices) you already have.</p>
+        </article>
+        <article>
+          <span class="how-num">04</span>
           <h3>Match</h3>
-          <p>Recipes are ranked by how many of your ingredients they use, then filtered by your dietary needs. Data comes from {{ 'Spoonacular' if provider == 'spoonacular' else 'TheMealDB' }}.</p>
+          <p>Recipes from {{ 'Spoonacular' if provider == 'spoonacular' else 'TheMealDB' }} are ranked by how many of your items they use and how little you'd need to buy. <a href="https://github.com/SalehAbdelrahman/pic2plate/blob/main/docs/pipeline-history.md">How the pipeline evolved →</a></p>
         </article>
       </div>
     </section>
@@ -145,9 +176,27 @@
         <h3><a target="_blank" rel="noopener"></a></h3>
         <p class="recipe-meta"></p>
         <div class="recipe-uses"></div>
+        <p class="recipe-need"></p>
       </div>
     </article>
   </template>
+
+  <dialog class="viewer" id="viewer" aria-labelledby="viewer-title">
+    <div class="viewer-inner">
+      <div class="viewer-image" id="viewer-image"></div>
+      <aside class="viewer-side">
+        <div class="viewer-head">
+          <h2 id="viewer-title">What we found</h2>
+          <button class="viewer-close" id="viewer-close" type="button" aria-label="Close">×</button>
+        </div>
+        <p class="muted small" id="viewer-summary"></p>
+        <ul class="viewer-list" id="viewer-list"></ul>
+        <p class="legend small muted" id="viewer-mode"></p>
+      </aside>
+    </div>
+  </dialog>
+
+  <script type="application/json" id="config">{{ {"samples": samples, "defaultPantry": default_pantry, "visionMode": vision_mode} | tojson }}</script>
 
   <div class="toast" id="toast" role="status" hidden></div>
 
