@@ -1,7 +1,10 @@
+# Python 3.10+
+anthropic>=2.14
+pydantic>=2.0
 flask>=3.0
 python-dotenv>=1.0
 requests>=2.31
 pillow>=10.0
-torch>=2.1
-torchvision>=0.16
-pandas>=2.0  # training/evaluation scripts only
+torch>=2.4
+torchvision>=0.19
+transformers>=4.46
